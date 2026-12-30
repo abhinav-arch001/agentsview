@@ -17,6 +17,8 @@ import (
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/docbank/document/glmocr"
 	"go.kenn.io/docbank/document/ocr"
+	"go.kenn.io/kit/embedclient"
+	"go.kenn.io/kit/embedlocal/embedassets"
 )
 
 type Manager struct {
@@ -33,15 +35,22 @@ func (m *Manager) Run(ctx context.Context) error {
 	if err := m.DB.BackfillImageTextOccurrences(ctx); err != nil {
 		return err
 	}
+	if reader, ok := m.Client.(*LocalReader); ok {
+		if err := reader.choose(ctx); err != nil {
+			return err
+		}
+	}
 	deadline := time.Now().Add(passBudget)
 	identity := m.Client.Identity()
 	if m.Processor != "" {
 		identity.Fingerprint = m.Processor
 	}
+	// Tiny is less accurate, so it never redoes another reader's work.
+	skipFinished := identity.Fingerprint == (embedclient.ImageReader{Model: embedassets.TinyOCRModel}).Processor()
 	// Recheck age before each read, but defer newly due retries to the next pass.
 	retryCutoff := time.Now()
 	for {
-		pending, recent, err := m.DB.PendingImageText(ctx, identity.Fingerprint, time.Now(), retryCutoff, 1)
+		pending, recent, err := m.DB.PendingImageText(ctx, identity.Fingerprint, time.Now(), retryCutoff, 1, skipFinished)
 		if err != nil || len(pending) == 0 {
 			return err
 		}
