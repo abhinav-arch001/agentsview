@@ -850,11 +850,17 @@ func migrateLegacyCodexExecSkips(ctx context.Context,
 
 	cleaned := make(map[string]int64, len(skipCache))
 	var legacy []string
+	var failed bool
 	for path, mtime := range skipCache {
-		if strings.HasSuffix(path, ".jsonl") &&
-			codex.IsCodexExecSessionFile(path) {
-			legacy = append(legacy, path)
-			continue
+		if strings.HasSuffix(path, ".jsonl") {
+			isExec, err := codex.IsCodexExecSessionFile(path)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("codex exec migration: %v", err)
+				failed = true
+			} else if isExec {
+				legacy = append(legacy, path)
+				continue
+			}
 		}
 		cleaned[path] = mtime
 	}
@@ -878,6 +884,9 @@ func migrateLegacyCodexExecSkips(ctx context.Context,
 		)
 	}
 
+	if failed {
+		return
+	}
 	if err := database.SetSyncState(ctx,
 		codexExecMigrationKey, "done",
 	); err != nil {

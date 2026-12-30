@@ -1980,10 +1980,10 @@ func (b *codexSessionBuilder) preprocessCodexUserTextBlocks(ctx context.Context,
 // originally skipped because a later session_meta set the
 // originator. Scan all session_meta lines to match the old
 // skip condition exactly.
-func IsCodexExecSessionFile(path string) bool {
+func IsCodexExecSessionFile(path string) (bool, error) {
 	f, err := openCodexRolloutLines(path)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer f.Close()
 
@@ -1999,10 +1999,10 @@ func IsCodexExecSessionFile(path string) bool {
 		}
 		if gjson.Get(line, "payload.originator").Str ==
 			codexOriginatorExec {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, s.Err()
 }
 
 // parseSession parses a Codex JSONL session file into a session and its

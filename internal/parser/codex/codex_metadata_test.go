@@ -217,8 +217,28 @@ func TestCodexDeepMetadataLines(t *testing.T) {
 	parent, ok := CodexReplayParentID(path)
 	require.True(t, ok)
 	assert.Equal(t, "parent", parent)
-	assert.True(t, IsCodexExecSessionFile(path))
+	isExec, err := IsCodexExecSessionFile(path)
+	require.NoError(t, err)
+	assert.True(t, isExec)
 	titles, err := ParseCodexSessionIndexTitles(strings.NewReader(deep + "\n" + `{"id":"child","thread_name":"title"}`))
 	require.NoError(t, err)
 	assert.Equal(t, "title", titles["child"])
+}
+
+func TestCodexExecFileErrors(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	isExec, err := IsCodexExecSessionFile(filepath.Join(dir, "missing.jsonl"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.False(t, isExec)
+
+	// Reading a directory fails even when running as root.
+	isExec, err = IsCodexExecSessionFile(dir)
+	require.Error(t, err)
+	assert.False(t, isExec)
+
+	path := testkit.CreateFile(t, "regular.jsonl", testjsonl.CodexSessionMetaJSON("regular", "/tmp", "cli", testkit.TimeEarly))
+	isExec, err = IsCodexExecSessionFile(path)
+	require.NoError(t, err)
+	assert.False(t, isExec)
 }

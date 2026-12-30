@@ -19052,3 +19052,36 @@ func TestIncrementalSync_ClaudeRewindMarker(t *testing.T) {
 	env.Engine.SyncPaths([]string{path})
 	syncenv.AssertSessionState(t, env.DB, "rewind", func(s *db.Session) { assert.Equal(t, 1, s.UserMessageCount) })
 }
+
+func TestCodexExecMigrationRetriesReadFailure(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := syncenv.SetupAgent(t, parser.AgentCodex)
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "ready.jsonl")
+	retry := filepath.Join(dir, "retry.jsonl")
+	missing := filepath.Join(dir, "missing.jsonl")
+	meta := []byte(testjsonl.CodexSessionMetaJSON("exec", "/tmp", "codex_exec", syncenv.TsEarly))
+	require.NoError(t, os.WriteFile(ready, meta, 0600))
+	require.NoError(t, os.Mkdir(retry, 0700))
+	require.NoError(t, env.DB.ReplaceSkippedFiles(ctx, map[string]int64{
+		ready: 1, retry: 2, missing: 3,
+	}))
+	require.NoError(t, env.DB.SetSyncState(ctx, sync.CodexExecMigrationKey, ""))
+
+	checkStartup := func(want map[string]int64, flag string) {
+		t.Helper()
+		env.Engine = sync.NewEngine(ctx, env.DB, sync.EngineConfig{Machine: "local"})
+		skips, err := env.DB.LoadSkippedFiles(ctx)
+		require.NoError(t, err)
+		require.Equal(t, want, skips)
+		state, err := env.DB.GetSyncState(ctx, sync.CodexExecMigrationKey)
+		require.NoError(t, err)
+		require.Equal(t, flag, state)
+	}
+	checkStartup(map[string]int64{retry: 2, missing: 3}, "")
+
+	require.NoError(t, os.Remove(retry))
+	require.NoError(t, os.WriteFile(retry, meta, 0600))
+	checkStartup(map[string]int64{missing: 3}, "done")
+}

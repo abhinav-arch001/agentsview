@@ -312,7 +312,9 @@ func TestCodexExecCheckReadsCompressedRollout(t *testing.T) {
 	)
 	compressed := writeFileIn(t, codexDayDir(root),
 		compressedDayPrefix+compressedThreadA+".jsonl.zst", zstdCompress(t, []byte(content)))
-	assert.True(t, IsCodexExecSessionFile(compressed))
+	isExec, err := IsCodexExecSessionFile(compressed)
+	require.NoError(t, err)
+	assert.True(t, isExec)
 }
 
 // TestCodexCompressedForkChildFindsItsReplayParent: a fork child that Codex
