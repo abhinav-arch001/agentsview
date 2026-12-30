@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -30,7 +31,6 @@ type Manager struct {
 	mu          sync.Mutex
 	first, last time.Time
 	timed       int64
-	failure     *ReadFailure
 }
 
 // passBudget bounds when a pass starts requests; the reader's timeout bounds the one in flight.
@@ -77,17 +77,23 @@ func (m *Manager) Status(ctx context.Context) (ImageTextStatus, error) {
 	if r, ok := m.Client.(*LocalReader); ok {
 		s.DownloadBytes = r.downloading.Load()
 	}
-	m.mu.Lock()
-	previous := m.failure
-	m.mu.Unlock()
+	previous, err := m.DB.ImageTextFailure(ctx)
+	if err != nil {
+		return s, err
+	}
 	s.Left, s.Scanning, err = m.DB.CountPendingImageText(ctx, identity.Fingerprint, tiny)
+	if err != nil {
+		return s, err
+	}
+	if previous != "" {
+		if s.Left == 0 && !s.Scanning {
+			err = m.DB.ClearImageTextFailure(ctx, previous)
+		} else {
+			err = json.Unmarshal([]byte(previous), &s.LastFailure)
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	// A read may have failed while we counted. Only clear the failure we saw.
-	if err == nil && s.Left == 0 && previous == m.failure {
-		m.failure = nil
-	}
-	s.LastFailure = m.failure
 	if m.timed >= 5 {
 		s.ETAMilliseconds = m.last.Sub(m.first).Milliseconds() * int64(s.Left) / m.timed
 	}
@@ -98,7 +104,7 @@ func (m *Manager) Run(ctx context.Context) error {
 	keepTiming := false
 	defer func() {
 		if !keepTiming {
-			m.resetProgress(false)
+			m.resetTiming()
 		}
 	}()
 	if err := m.DB.BackfillImageTextOccurrences(ctx); err != nil {
@@ -118,10 +124,8 @@ func (m *Manager) Run(ctx context.Context) error {
 		}
 		if len(pending) == 0 {
 			// A failed image may still be waiting for its retry, or have been deleted.
-			m.mu.Lock()
-			failed := m.failure != nil
-			m.mu.Unlock()
-			if failed {
+			failure, err := m.DB.ImageTextFailure(ctx)
+			if err == nil && failure != "" {
 				_, err = m.Status(ctx)
 			}
 			return err
@@ -142,33 +146,30 @@ func (m *Manager) Run(ctx context.Context) error {
 	}
 }
 
-// Pause discards progress from before the pause.
-func (m *Manager) Pause() {
-	m.resetProgress(true)
+func (m *Manager) Pause(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	m.resetTiming()
+	return m.DB.ClearImageTextFailure(ctx, "")
 }
 
-func (m *Manager) resetProgress(clearFailure bool) {
-	if m == nil {
-		return
-	}
+func (m *Manager) resetTiming() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if clearFailure {
-		m.failure = nil
-	}
 	m.first, m.last, m.timed = time.Time{}, time.Time{}, 0
 }
 
-func (m *Manager) recordFailure(ctx context.Context, err error) {
+func (m *Manager) recordFailure(ctx context.Context, err error) error {
 	message := err.Error()
 	if errors.Is(err, errReaderLost) {
 		message = "Couldn't reach the model server."
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if ctx.Err() == nil {
-		m.failure = &ReadFailure{At: time.Now(), Message: message}
+	data, err := json.Marshal(ReadFailure{At: time.Now(), Message: message})
+	if err != nil {
+		return err
 	}
+	return m.DB.SaveImageTextFailure(ctx, string(data))
 }
 
 func (m *Manager) processImage(ctx context.Context, identity ocr.Identity, hash string) error {
@@ -193,7 +194,7 @@ func (m *Manager) processImage(ctx context.Context, identity ocr.Identity, hash 
 		}
 		if errors.Is(err, db.ErrImageTooLarge) {
 			log.Printf("image text: skipping %s: %v", hash, err)
-			return m.DB.SaveImageText(ctx, hash, identity, "", false)
+			return m.DB.SkipImageText(ctx, hash, identity)
 		}
 		sum := sha256.Sum256(body)
 		if err != nil || hex.EncodeToString(sum[:]) != hash {
@@ -205,7 +206,7 @@ func (m *Manager) processImage(ctx context.Context, identity ocr.Identity, hash 
 		}
 		mediaType := http.DetectContentType(body)
 		if !strings.HasPrefix(mediaType, "image/") {
-			return m.DB.SaveImageText(ctx, hash, identity, "", false)
+			return m.DB.SkipImageText(ctx, hash, identity)
 		}
 		source, err := ocr.NewSource(io.NopCloser(bytes.NewReader(body)), mediaType, int64(len(body)), hash)
 		if err != nil {
@@ -214,9 +215,11 @@ func (m *Manager) processImage(ctx context.Context, identity ocr.Identity, hash 
 		result, err := m.Client.Process(ctx, source)
 		if err != nil {
 			if ocr.ErrorKindOf(err) == ocr.ErrorInvalidInput {
-				return m.DB.SaveImageText(ctx, hash, identity, "", false)
+				return m.DB.SkipImageText(ctx, hash, identity)
 			}
-			m.recordFailure(ctx, err)
+			if saveErr := m.recordFailure(ctx, err); saveErr != nil {
+				return saveErr
+			}
 			if errors.Is(err, errReaderNotReady) {
 				return err
 			}
@@ -226,7 +229,6 @@ func (m *Manager) processImage(ctx context.Context, identity ocr.Identity, hash 
 			return err
 		}
 		m.mu.Lock()
-		m.failure = nil
 		m.last = time.Now()
 		if m.first.IsZero() {
 			m.first = m.last
