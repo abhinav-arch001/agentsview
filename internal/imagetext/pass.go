@@ -45,12 +45,12 @@ func (m *Manager) Run(ctx context.Context) error {
 	if m.Processor != "" {
 		identity.Fingerprint = m.Processor
 	}
-	// Tiny is less accurate, so it never redoes another reader's finished work.
-	skipFinished := identity.Fingerprint == (embedclient.ImageReader{Model: embedassets.TinyOCRModel}).Processor()
+	// Tiny is less accurate, so it keeps any text another reader found.
+	skipWithText := identity.Fingerprint == (embedclient.ImageReader{Model: embedassets.TinyOCRModel}).Processor()
 	// Recheck age before each read, but defer newly due retries to the next pass.
 	retryCutoff := time.Now()
 	for {
-		pending, recent, err := m.DB.PendingImageText(ctx, identity.Fingerprint, time.Now(), retryCutoff, 1, skipFinished)
+		pending, recent, err := m.DB.PendingImageText(ctx, identity.Fingerprint, time.Now(), retryCutoff, 1, skipWithText)
 		if err != nil || len(pending) == 0 {
 			return err
 		}
@@ -115,7 +115,7 @@ func (m *Manager) processImage(ctx context.Context, identity ocr.Identity, hash 
 				return err
 			}
 			if ocr.ErrorKindOf(err) == ocr.ErrorInvalidInput {
-				return m.DB.SaveImageText(ctx, hash, identity, "", false, errors.Is(err, embedclient.ErrIncompleteOCR))
+				return m.DB.SaveImageText(ctx, hash, identity, "", false)
 			}
 			if saveErr := m.DB.SaveImageText(ctx, hash, identity, "", true); saveErr != nil {
 				return saveErr

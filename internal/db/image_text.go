@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
-	"slices"
 	"time"
 
 	"go.kenn.io/docbank/document/ocr"
@@ -61,7 +60,7 @@ type ImageTextRow struct {
 // PendingImageText returns pending hashes and the number at the front seen in
 // the last 24 hours. Within each group, untried images precede due retries,
 // oldest retry first, with the most recent session breaking ties.
-func (db *DB) PendingImageText(ctx context.Context, processor string, now, retryCutoff time.Time, limit int, skipFinished bool) (hashes []string, recent int, err error) {
+func (db *DB) PendingImageText(ctx context.Context, processor string, now, retryCutoff time.Time, limit int, skipWithText bool) (hashes []string, recent int, err error) {
 	// Read timestamp from idx_messages_velocity. It follows content in the
 	// message row, so reading it by message ID would load every inline image.
 	// Date result events by the calling message for the same reason: the
@@ -76,8 +75,8 @@ func (db *DB) PendingImageText(ctx context.Context, processor string, now, retry
  LEFT JOIN messages src ON src.id=COALESCE(o.message_id,tc.message_id)
  LEFT JOIN messages m INDEXED BY idx_messages_velocity ON m.session_id=o.session_id AND m.ordinal=COALESCE(e.tool_call_message_ordinal,src.ordinal)
  WHERE (c.image_hash IS NULL OR (c.succeeded=0 AND c.retry_at<=?))
- AND NOT (? AND EXISTS (SELECT 1 FROM image_text_cache r WHERE r.image_hash=o.image_hash AND r.succeeded=1 AND r.failures=0))
- GROUP BY o.image_hash ORDER BY recent DESC, MAX(c.image_hash IS NOT NULL), MAX(c.retry_at), MAX(julianday(COALESCE(NULLIF(s.ended_at,''), NULLIF(s.started_at,''), s.created_at))) DESC, MAX(o.rowid) DESC, o.image_hash LIMIT ?`, now.UTC().Format(time.RFC3339Nano), processor, retryCutoff.UTC().Format(time.RFC3339), skipFinished, limit)
+ AND NOT (? AND EXISTS (SELECT 1 FROM image_text_cache r WHERE r.image_hash=o.image_hash AND r.succeeded=1 AND r.text<>''))
+ GROUP BY o.image_hash ORDER BY recent DESC, MAX(c.image_hash IS NOT NULL), MAX(c.retry_at), MAX(julianday(COALESCE(NULLIF(s.ended_at,''), NULLIF(s.started_at,''), s.created_at))) DESC, MAX(o.rowid) DESC, o.image_hash LIMIT ?`, now.UTC().Format(time.RFC3339Nano), processor, retryCutoff.UTC().Format(time.RFC3339), skipWithText, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -131,9 +130,7 @@ func (db *DB) requireImageTextStorage() error {
 	return nil
 }
 
-// SaveImageText records a read. An incomplete one is not retried by its own
-// processor, and its nonzero failures count leaves it open to other readers.
-func (db *DB) SaveImageText(ctx context.Context, hash string, identity ocr.Identity, text string, failure bool, incomplete ...bool) error {
+func (db *DB) SaveImageText(ctx context.Context, hash string, identity ocr.Identity, text string, failure bool) error {
 	if err := db.requireImageTextStorage(); err != nil {
 		return err
 	}
@@ -149,8 +146,8 @@ func (db *DB) SaveImageText(ctx context.Context, hash string, identity ocr.Ident
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.ExecContext(ctx, `INSERT INTO image_text_cache(id,image_hash,processor,provider,model,revision,text,succeeded,failures,updated_at) SELECT (SELECT COALESCE(MIN(id),0)-1 FROM image_text_cache),?,?,?,?,?,?,1,?,strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE EXISTS (SELECT 1 FROM image_text_occurrences WHERE image_hash=?)
-		ON CONFLICT(image_hash,processor) DO UPDATE SET text=excluded.text,succeeded=1,failures=excluded.failures,retry_at='',updated_at=excluded.updated_at`, hash, identity.Fingerprint, identity.Provider, identity.Model, identity.Revision, text, slices.Contains(incomplete, true), hash)
+	_, err = tx.ExecContext(ctx, `INSERT INTO image_text_cache(id,image_hash,processor,provider,model,revision,text,succeeded,updated_at) SELECT (SELECT COALESCE(MIN(id),0)-1 FROM image_text_cache),?,?,?,?,?,?,1,strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE EXISTS (SELECT 1 FROM image_text_occurrences WHERE image_hash=?)
+		ON CONFLICT(image_hash,processor) DO UPDATE SET text=excluded.text,succeeded=1,failures=0,retry_at='',updated_at=excluded.updated_at`, hash, identity.Fingerprint, identity.Provider, identity.Model, identity.Revision, text, hash)
 	if err != nil {
 		return err
 	}
