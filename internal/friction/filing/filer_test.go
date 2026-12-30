@@ -121,9 +121,17 @@ func TestFileCreatesTheIssueOnceAndLinksIt(t *testing.T) {
 	assert.Len(t, s.RequestsMatching(http.MethodPost, "/issues"), 1, "a linked pattern is never filed twice")
 }
 
-func TestFileShortensWindowsHomeDirectories(t *testing.T) {
+func TestFileShortensHomeDirectories(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct{ name, text, want string }{
+		{"component", "src/app/home/home.component.ts:14:5", "src/app/home/home.component.ts:14:5"},
+		{"relative", "./app/home/page.tsx:12:7", "./app/home/page.tsx:12:7"},
+		{"module", "cannot find module ./components/home/index.js", "cannot find module ./components/home/index.js"},
+		{"nested Users", "/srv/Users/index.js", "/srv/Users/index.js"},
+		{"Linux", "/home/Quinta/app/home/page.tsx", "~/app/home/page.tsx"},
+		{"macOS", "open '/Users/Quinta/app'", "open '~/app'"},
+		{"file URI", "file:///home/Quinta/app", "file://~/app"},
+		{"assignment", "src=/Users/Quinta/app", "src=~/app"},
 		{"one word", `no, open C:\Users\Quinta\app\cfg.yml`, `no, open ~\app\cfg.yml`},
 		{"space", `no, open C:\Users\Quinta Vexford\app\cfg.yml`, `no, open ~\app\cfg.yml`},
 		{"apostrophe", `no, open C:\Users\Quinta O'Vex\app\cfg.yml`, `no, open ~\app\cfg.yml`},
@@ -140,6 +148,7 @@ func TestFileShortensWindowsHomeDirectories(t *testing.T) {
 			res, err := f.File(t.Context(), sig.Fingerprint())
 			require.NoError(t, err)
 			is := mustIssue(t, s, res.Link.IssueUID)
+			assert.Contains(t, is.Title, tt.want)
 			assert.Contains(t, is.Body, tt.want)
 			assert.NotContains(t, is.Title+is.Body, "Quinta")
 			assert.NotContains(t, is.Title+is.Body, "Vex")

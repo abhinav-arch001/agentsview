@@ -154,10 +154,12 @@ func partialTokenRune(r rune) bool {
 // homePathRe finds a home directory. A Windows profile folder can hold spaces
 // and apostrophes, so its name runs to the next separator when there is one.
 // Separators can be doubled, as in a path inside a JSON string.
+// Capture and restore the delimiter before a Unix path so nested project
+// folders named home or Users are left intact.
 var homePathRe = regexp.MustCompile(
 	`[A-Za-z]:\\+Users\\+(?:[^\\/:*?"<>|\r\n]{1,64}(\\)|[^\\\s'"]+)` +
 		`|[A-Za-z]:/+Users/+(?:[^\\/:*?"<>|\r\n]{1,64}(/)|[^/\s'"]+)` +
-		`|(?:/Users|/home)/[^/\s'"` + "`" + `]+`)
+		`|(^|file://|[\s\p{Z}'"\x60(\[{<:=,;|])/(?:Users|home)/[^/\s'"` + "`" + `]+`)
 
 // escapedKeyRe finds a private key block whose line breaks are written as
 // \n escapes, as a key inside a JSON string is.
@@ -180,5 +182,5 @@ func redact(s string) string {
 		}
 		return block
 	})
-	return homePathRe.ReplaceAllString(secrets.Redact(s), "~$1$2")
+	return homePathRe.ReplaceAllString(secrets.Redact(s), "$3~$1$2")
 }
