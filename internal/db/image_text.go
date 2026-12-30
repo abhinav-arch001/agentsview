@@ -57,6 +57,20 @@ type ImageTextRow struct {
 	Text           string `json:"text"`
 }
 
+const pendingImageTextFilter = ` WHERE (c.image_hash IS NULL OR (c.succeeded=0 AND c.retry_at<=?))
+ AND NOT (? AND EXISTS (SELECT 1 FROM image_text_cache r WHERE r.image_hash=o.image_hash AND r.succeeded=1 AND r.text<>''))
+`
+
+// CountPendingImageText includes failed reads even while their retry is delayed.
+func (db *DB) CountPendingImageText(ctx context.Context, processor string, skipWithText bool) (left int, scanning bool, err error) {
+	err = db.Reader().QueryRowContext(ctx, `SELECT COUNT(DISTINCT o.image_hash),
+ NOT EXISTS(SELECT 1 FROM stats WHERE key=? AND value=2)
+ FROM image_text_occurrences o
+ LEFT JOIN image_text_cache c ON c.image_hash=o.image_hash AND c.processor=?`+pendingImageTextFilter,
+		ImageTextBackfillKey, processor, "9999-12-31T23:59:59Z", skipWithText).Scan(&left, &scanning)
+	return
+}
+
 // PendingImageText returns pending hashes and the number at the front seen in
 // the last 24 hours. Within each group, untried images precede due retries,
 // oldest retry first, with the most recent session breaking ties.
@@ -74,8 +88,7 @@ func (db *DB) PendingImageText(ctx context.Context, processor string, now, retry
  LEFT JOIN tool_calls tc ON tc.id=o.call_id
  LEFT JOIN messages src ON src.id=COALESCE(o.message_id,tc.message_id)
  LEFT JOIN messages m INDEXED BY idx_messages_velocity ON m.session_id=o.session_id AND m.ordinal=COALESCE(e.tool_call_message_ordinal,src.ordinal)
- WHERE (c.image_hash IS NULL OR (c.succeeded=0 AND c.retry_at<=?))
- AND NOT (? AND EXISTS (SELECT 1 FROM image_text_cache r WHERE r.image_hash=o.image_hash AND r.succeeded=1 AND r.text<>''))
+ `+pendingImageTextFilter+`
  GROUP BY o.image_hash ORDER BY recent DESC, MAX(c.image_hash IS NOT NULL), MAX(c.retry_at), MAX(julianday(COALESCE(NULLIF(s.ended_at,''), NULLIF(s.started_at,''), s.created_at))) DESC, MAX(o.rowid) DESC, o.image_hash LIMIT ?`, now.UTC().Format(time.RFC3339Nano), processor, retryCutoff.UTC().Format(time.RFC3339), skipWithText, limit)
 	if err != nil {
 		return nil, 0, err

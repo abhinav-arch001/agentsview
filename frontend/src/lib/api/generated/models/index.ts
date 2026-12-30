@@ -398,6 +398,8 @@ export * from "./getApiV1UsageTopSessionsParams.ts";
 export * from "./getApiV1UsageTopSessionsSort.ts";
 export * from "./githubConfigResponse.ts";
 export * from "./headApiV1RawSyncUploadsByUploadIdPathParameters.ts";
+export * from "./imagetextImageTextStatus.ts";
+export * from "./imageTextInputBody.ts";
 export * from "./importerImportRefusal.ts";
 export * from "./importerImportRefusalReason.ts";
 export * from "./importerImportStats.ts";

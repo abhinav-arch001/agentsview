@@ -2276,6 +2276,13 @@ The daemon reads images from the last 24 hours first, using the message time
 (the calling message for tool results), then the session end or start time.
 On battery, it finishes the current image and leaves older images pending
 until AC power returns.
+
+`paused = true` cancels the occurrence scan or current request and survives
+restarts. The interrupted screenshot stays eligible for a later pass.
+Pausing keeps cached text and mirror matches. `PUT /api/v1/image-text` saves
+`paused` and applies it without a restart. Turning on also saves `enabled`
+and, when no endpoint is set, `local`.
+
 Extraction passes start requests for two minutes; each request stops after
 Docbank's timeout. Each image is read from a copy whose bytes match its hash,
 and its type is detected from those bytes.
@@ -2298,7 +2305,7 @@ text for that image.
 
 A full archive rebuild preserves cache entries for retained images and rebuilds
 their occurrences. Removing the last occurrence removes its cached text during
-the next pass. Disabling image text and restarting removes cached text and
+the next pass. Setting `enabled = false` and restarting removes cached text and
 mirror matches; re-enabling extracts it again. Usage-only archives do not store
 image text.
 
