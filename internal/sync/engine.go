@@ -832,10 +832,9 @@ func (e *Engine) partitionIntentionalSourceSkips(ctx context.Context,
 // The cleanup builds a rebuilt snapshot and writes it through
 // the atomic ReplaceSkippedFiles, then only mutates the
 // in-memory map and records the done flag after the persist
-// succeeds. A partial failure leaves both the DB and the
-// in-memory cache in their prior state so the migration is
-// retried on the next startup rather than being falsely
-// marked complete.
+// succeeds. A persistence failure leaves both caches unchanged.
+// A file read failure keeps that entry but lets other entries
+// be cleaned, without recording done, so the next startup retries it.
 func migrateLegacyCodexExecSkips(ctx context.Context,
 	database *archivedb.DB, skipCache map[string]int64,
 ) {
@@ -850,11 +849,17 @@ func migrateLegacyCodexExecSkips(ctx context.Context,
 
 	cleaned := make(map[string]int64, len(skipCache))
 	var legacy []string
+	var readFailed bool
 	for path, mtime := range skipCache {
-		if strings.HasSuffix(path, ".jsonl") &&
-			codex.IsCodexExecSessionFile(path) {
-			legacy = append(legacy, path)
-			continue
+		if strings.HasSuffix(path, ".jsonl") {
+			exec, err := codex.IsCodexExecSessionFile(path)
+			if err != nil {
+				log.Printf("codex exec migration: read %s: %v", path, err)
+				readFailed = true
+			} else if exec {
+				legacy = append(legacy, path)
+				continue
+			}
 		}
 		cleaned[path] = mtime
 	}
@@ -876,6 +881,10 @@ func migrateLegacyCodexExecSkips(ctx context.Context,
 			"codex exec legacy migration: cleared %d skip entries",
 			len(legacy),
 		)
+	}
+
+	if readFailed {
+		return
 	}
 
 	if err := database.SetSyncState(ctx,

@@ -7508,3 +7508,65 @@ func TestQwenPawResyncPreparesSavedHistoriesAlone(t *testing.T) {
 	// A session prepared alone is written before the next one loads its history.
 	assert.EqualValues(t, len(chats), e.writer.PhaseStats.Batches.Load())
 }
+
+func TestMigrateLegacyCodexExecSkipsRetriesReadErrors(t *testing.T) {
+	t.Parallel()
+	for _, failure := range []string{"directory", "oversized line"} {
+		t.Run(failure, func(t *testing.T) {
+			t.Parallel()
+			database := openTestDB(t)
+			root := t.TempDir()
+			meta := testjsonl.CodexSessionMetaJSON("exec", "/work", "codex_exec", "2024-01-15T10:00:00Z")
+			good := filepath.Join(root, "good.jsonl")
+			failed := filepath.Join(root, "failed.jsonl")
+			missing := filepath.Join(root, "missing.jsonl")
+			interactive := filepath.Join(root, "interactive.jsonl")
+			other := filepath.Join(root, "other.txt")
+			require.NoError(t, os.WriteFile(good, []byte(meta), 0o600))
+			require.NoError(t, os.WriteFile(interactive, []byte(testjsonl.CodexSessionMetaJSON(
+				"interactive", "/work", "codex_cli_rs", "2024-01-15T10:00:00Z",
+			)), 0o600))
+			require.NoError(t, os.WriteFile(other, []byte(meta), 0o600))
+			if failure == "directory" {
+				require.NoError(t, os.Mkdir(failed, 0o700))
+			} else {
+				require.NoError(t, os.WriteFile(failed, nil, 0o600))
+				require.NoError(t, os.Truncate(failed, int64(parser.MaxLineSize+1)))
+			}
+			cache := map[string]int64{good: 1, failed: 2, missing: 3, interactive: 4, other: 5}
+			require.NoError(t, database.ReplaceSkippedFiles(t.Context(), cache))
+
+			migrateLegacyCodexExecSkips(t.Context(), database, cache)
+
+			want := map[string]int64{failed: 2, missing: 3, interactive: 4, other: 5}
+			assert.Equal(t, want, cache)
+			loaded, err := database.LoadSkippedFiles(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, want, loaded)
+			done, err := database.GetSyncState(t.Context(), codexExecMigrationKey)
+			require.NoError(t, err)
+			assert.Empty(t, done)
+
+			// A retry with no remaining readable exec files must still stay pending.
+			migrateLegacyCodexExecSkips(t.Context(), database, cache)
+			assert.Equal(t, want, cache)
+			done, err = database.GetSyncState(t.Context(), codexExecMigrationKey)
+			require.NoError(t, err)
+			assert.Empty(t, done)
+
+			// Repair the failed file and retry as on the next startup.
+			require.NoError(t, os.Remove(failed))
+			require.NoError(t, os.WriteFile(failed, []byte(meta), 0o600))
+			migrateLegacyCodexExecSkips(t.Context(), database, cache)
+
+			delete(want, failed)
+			assert.Equal(t, want, cache)
+			loaded, err = database.LoadSkippedFiles(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, want, loaded)
+			done, err = database.GetSyncState(t.Context(), codexExecMigrationKey)
+			require.NoError(t, err)
+			assert.Equal(t, "done", done)
+		})
+	}
+}

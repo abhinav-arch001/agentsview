@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"bufio"
 	"maps"
 	"os"
 	"path/filepath"
@@ -217,8 +218,64 @@ func TestCodexDeepMetadataLines(t *testing.T) {
 	parent, ok := CodexReplayParentID(path)
 	require.True(t, ok)
 	assert.Equal(t, "parent", parent)
-	assert.True(t, IsCodexExecSessionFile(path))
+	exec, err := IsCodexExecSessionFile(path)
+	require.NoError(t, err)
+	assert.True(t, exec)
+
 	titles, err := ParseCodexSessionIndexTitles(strings.NewReader(deep + "\n" + `{"id":"child","thread_name":"title"}`))
 	require.NoError(t, err)
 	assert.Equal(t, "title", titles["child"])
+}
+
+func TestIsCodexExecSessionFile(t *testing.T) {
+	t.Parallel()
+	execMeta := testjsonl.CodexSessionMetaJSON("exec", "/work", "codex_exec", testkit.TimeEarly)
+	interactiveMeta := testjsonl.CodexSessionMetaJSON("interactive", "/work", "codex_cli_rs", testkit.TimeEarly)
+	for _, tc := range []struct {
+		name    string
+		content string
+		want    bool
+	}{
+		{name: "empty"},
+		{name: "interactive", content: interactiveMeta},
+		{name: "exec", content: execMeta, want: true},
+		{name: "later exec metadata", content: interactiveMeta + "\n" + execMeta, want: true},
+		{name: "invalid lines", content: "\ninvalid\n{}\n" + execMeta, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := testkit.CreateFile(t, "session.jsonl", tc.content)
+			got, err := IsCodexExecSessionFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+	t.Run("missing", func(t *testing.T) {
+		t.Parallel()
+		got, err := IsCodexExecSessionFile(filepath.Join(t.TempDir(), "missing.jsonl"))
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		t.Parallel()
+		// A directory fails on open or read across platforms, even as root.
+		got, err := IsCodexExecSessionFile(t.TempDir())
+		require.Error(t, err)
+		assert.False(t, got)
+	})
+	t.Run("oversized line before exec metadata", func(t *testing.T) {
+		t.Parallel()
+		path := testkit.CreateFile(t, "session.jsonl", "")
+		// A sparse file avoids allocating a second copy of the oversized line.
+		require.NoError(t, os.Truncate(path, int64(parser.MaxLineSize+1)))
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		require.NoError(t, err)
+		_, err = f.WriteString("\n" + execMeta + "\n")
+		closeErr := f.Close()
+		require.NoError(t, err)
+		require.NoError(t, closeErr)
+		got, err := IsCodexExecSessionFile(path)
+		require.ErrorIs(t, err, bufio.ErrTooLong)
+		assert.False(t, got)
+	})
 }
