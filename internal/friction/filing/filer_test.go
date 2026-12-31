@@ -121,6 +121,45 @@ func TestFileCreatesTheIssueOnceAndLinksIt(t *testing.T) {
 	assert.Len(t, s.RequestsMatching(http.MethodPost, "/issues"), 1, "a linked pattern is never filed twice")
 }
 
+func TestFileShortensOnlyUnixHomePathRoots(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, text, want string }{
+		{"typescript", "src/app/home/home.component.ts:14:5 - error TS2339", "src/app/home/home.component.ts:14:5 - error TS2339"},
+		{"relative", "./app/home/page.tsx:12:7", "./app/home/page.tsx:12:7"},
+		{"module", "cannot find module ./components/home/index.js", "cannot find module ./components/home/index.js"},
+		{"other folder", "src/app/start/start.component.ts:14:5", "src/app/start/start.component.ts:14:5"},
+		{"nested Users", "/project/Users/example/file.ts:12:7", "/project/Users/example/file.ts:12:7"},
+		{"nested home", "/project/home/example/file.ts:12:7", "/project/home/example/file.ts:12:7"},
+		{"unicode relative", "项目/home/index.js", "项目/home/index.js"},
+		{"linux root", "/home/example/shop/a.txt", "~/shop/a.txt"},
+		{"mac root", "/Users/example/shop/a.txt", "~/shop/a.txt"},
+		{"quoted", "open \"/home/example/shop/a.txt\"", "open \"~/shop/a.txt\""},
+		{"parenthesized", "at (/Users/example/a.ts:12:7)", "at (~/a.ts:12:7)"},
+		{"assignment", "path=/home/example/a.txt", "path=~/a.txt"},
+		{"multiple", "/home/example/a /Users/example/b", "~/a ~/b"},
+		{"bare home", "open /home/example", "open ~"},
+		{"tilde relative", "~/home/example/a.txt", "~/home/example/a.txt"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := katatest.New(t)
+			sig := correction
+			sig.Text = tt.text
+			f, _ := newFiler(t, s, katatest.DefaultProjectName, sig)
+			res, err := f.File(t.Context(), sig.Fingerprint())
+			require.NoError(t, err)
+			is := mustIssue(t, s, res.Link.IssueUID)
+			shown := sig
+			shown.Text = tt.want
+			assert.Equal(t, shown.Title(), is.Title)
+			assert.Contains(t, is.Body, tt.want)
+			if tt.text != tt.want {
+				assert.NotContains(t, is.Title+is.Body, "example")
+			}
+		})
+	}
+}
+
 func TestFileShortensWindowsHomeDirectories(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct{ name, text, want string }{
